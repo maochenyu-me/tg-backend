@@ -1,39 +1,43 @@
 {
   "name": "koharu-suite",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Optional content backend and publishing companion for astro-koharu.",
+  "description": "Standalone Telegram channel moments API service (SQLite + S3-compatible media).",
   "license": "AGPL-3.0-only",
   "type": "module",
   "engines": {
     "node": ">=22.20.0"
   },
   "packageManager": "pnpm@10.28.2",
+  "bin": {
+    "kodama": "./dist/cli.js"
+  },
   "scripts": {
-    "build": "pnpm -r --if-present build",
-    "build:storybook": "pnpm --filter @koharu-suite/ui build:storybook",
-    "changeset": "pnpm exec changeset",
-    "compose:smoke": "./scripts/compose-smoke/run.sh",
-    "db:generate": "pnpm --filter @koharu-suite/server db:generate",
-    "dev": "pnpm --parallel --filter @koharu-suite/server --filter @koharu-suite/admin dev",
-    "dev:worker": "pnpm --filter @koharu-suite/server exec tsx src/cli.ts worker",
-    "format": "biome format --write .",
-    "kodama": "kodama",
-    "lint": "biome check .",
-    "lint:fix": "biome check --write .",
-    "pack:koharu-astro": "node scripts/pack-koharu-astro.mjs",
-    "storybook": "pnpm --filter @koharu-suite/ui storybook",
-    "test": "pnpm --filter @coszone/koharu-astro build && pnpm -r --if-present test",
-    "test:astro-fixture": "node scripts/astro-fixture/run-minimal.mjs",
-    "test:astro-template": "node scripts/astro-fixture/run-template.mjs",
-    "test:integration": "pnpm --filter @koharu-suite/server test:integration",
-    "test:storybook": "pnpm --filter @koharu-suite/ui test:storybook",
-    "typecheck": "pnpm --filter @koharu-suite/ui build && pnpm --filter @coszone/koharu-astro build && pnpm -r --if-present typecheck",
-    "version:packages": "pnpm exec changeset version"
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "node --env-file-if-exists=.env --import tsx src/cli.ts serve",
+    "start": "node dist/cli.js serve",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.910.0",
+    "@hono/node-server": "2.0.11",
+    "better-sqlite3": "13.2.0",
+    "grammy": "1.45.1",
+    "hono": "4.12.31",
+    "zod": "4.4.3"
   },
   "devDependencies": {
-    "@biomejs/biome": "catalog:",
-    "@changesets/cli": "2.31.1",
-    "@koharu-suite/server": "workspace:*"
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "22.20.1",
+    "tsx": "4.23.1",
+    "typescript": "7.0.2",
+    "vitest": "4.1.10"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "esbuild"
+    ]
   }
 }

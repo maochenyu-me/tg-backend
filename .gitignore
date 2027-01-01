@@ -3,8 +3,6 @@ node_modules/
 
 # Build output
 dist/
-.astro/
-.artifacts/
 coverage/
 *.tsbuildinfo
 
@@ -17,14 +15,9 @@ coverage/
 *.log
 pnpm-debug.log*
 
-# Local data and caches
-.cache/
+# Local data (SQLite database, WAL files)
 data/
-media/
 backups/
-
-# Testcontainers
-.testcontainers.properties
 
 # Editors and operating systems
 .DS_Store
