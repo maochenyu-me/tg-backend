@@ -72,6 +72,7 @@ docker compose exec koharu node dist/cli.js channel add --telegram-id -100123456
 - [docs/cli.md](./docs/cli.md) — `kodama` 全部命令、选项、示例与退出码
 - [docs/api.md](./docs/api.md) — 公开 API 契约（参数、响应、错误码）
 - [docs/deployment.md](./docs/deployment.md) — Docker 部署、NPM 反代、S3 配置、备份升级
+- [docs/microblog-integration.md](./docs/microblog-integration.md) — 给 AI 用的微博客网站对接说明（接口调用 + 数据结构 + 渲染要点 + 可直接复制的任务提示词）
 
 ## 开发
 
