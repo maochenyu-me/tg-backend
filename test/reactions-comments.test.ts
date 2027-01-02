@@ -420,8 +420,26 @@ describe('discussion comments worker handling', () => {
           text: '普通评论',
         }),
       ),
+      // Anonymous group admin: Telegram sends the GroupAnonymousBot service
+      // user in `from` and the group in `sender_chat`.
+      messageUpdate(
+        82,
+        discussionComment({
+          from: {
+            first_name: 'Group',
+            id: 1087968824,
+            is_bot: true,
+            username: 'GroupAnonymousBot',
+          },
+          messageId: 512,
+          postMessageId: 42,
+          senderChat: { id: -1_004_444_444_444, title: 'Koharu Discussion', type: 'supergroup' },
+          text: '匿名管理员评论',
+        }),
+      ),
     ]);
     expect(processNextUpdate(db, { mediaEnabled: false })).toBe('processed');
+    processNextUpdate(db, { mediaEnabled: false });
     processNextUpdate(db, { mediaEnabled: false });
 
     const rows = db
@@ -438,6 +456,7 @@ describe('discussion comments worker handling', () => {
     expect(rows).toEqual([
       { authorName: '塔罗会匿名', authorUserId: null, authorUsername: null },
       { authorName: 'OnlyFirst', authorUserId: '333', authorUsername: null },
+      { authorName: 'Koharu Discussion', authorUserId: null, authorUsername: null },
     ]);
   });
 

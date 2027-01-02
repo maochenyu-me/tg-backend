@@ -58,6 +58,16 @@ function commentAuthor(message: Message): {
   authorUserId: string | null;
   authorUsername: string | null;
 } {
+  // Anonymous admins post on behalf of the group: Telegram sends a service bot
+  // in `from` (GroupAnonymousBot / Channel_Bot) plus the real identity in
+  // `sender_chat`, which is what t.me shows as the author name.
+  if (message.sender_chat && (!message.from || message.from.is_bot === true)) {
+    return {
+      authorName: message.sender_chat.title ?? 'Anonymous',
+      authorUserId: null,
+      authorUsername: null,
+    };
+  }
   if (message.from) {
     const fullName = [message.from.first_name, message.from.last_name]
       .filter((part): part is string => typeof part === 'string' && part.length > 0)
