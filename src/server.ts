@@ -3,6 +3,7 @@ import { createApp, defaultPublicClientAddress } from './app.js';
 import type { ServerConfig } from './config.js';
 import { openDatabase } from './db/database.js';
 import { migrate } from './db/migrations.js';
+import { HttpEmojiReader } from './media/emoji.js';
 import { S3PublicMediaReader } from './media/reader.js';
 import { MediaStorage } from './media/s3.js';
 import { MediaWorker } from './media/worker.js';
@@ -44,6 +45,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
   const app = createApp({
     canonicalOrigin: config.publicOrigin,
     discovery: repository,
+    emoji: new HttpEmojiReader(),
     media: mediaReader,
     messages: repository,
     publicApi: config.publicApi,

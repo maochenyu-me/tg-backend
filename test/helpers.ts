@@ -3,6 +3,7 @@ import { createApp } from '../src/app.js';
 import type { PublicApiConfig } from '../src/config.js';
 import { type Db, openDatabase } from '../src/db/database.js';
 import { migrate } from '../src/db/migrations.js';
+import type { EmojiReader } from '../src/media/emoji.js';
 import type { PublicMediaReader } from '../src/media/reader.js';
 import { ingestChannelPost } from '../src/messages/ingest.js';
 import { SqliteMessageRepository } from '../src/messages/repository.js';
@@ -12,8 +13,11 @@ export const TEST_CHANNEL_CHAT_ID = -1_001_234_567_890n;
 export const TEST_CHANNEL_CHAT_ID_TEXT = TEST_CHANNEL_CHAT_ID.toString();
 export const TEST_CHANNEL_ID = '019bf894-2b6c-7b18-bd70-0ad6349a4af1';
 export const TEST_CHANNEL_ID_B = '019bf894-2b6c-7b18-bd70-0ad6349a4af2';
+export const TEST_DISCUSSION_CHAT_ID = -1_004_444_444_444n;
+export const TEST_DISCUSSION_CHAT_ID_TEXT = TEST_DISCUSSION_CHAT_ID.toString();
 
 export interface TestContextOptions {
+  emoji?: EmojiReader | null;
   mediaEnabled?: boolean;
   mediaPublicBaseUrl?: string | null;
   publicApi?: Partial<PublicApiConfig>;
@@ -43,6 +47,7 @@ export function createTestContext(options: TestContextOptions = {}) {
   const app = createApp({
     canonicalOrigin: 'https://api.example.com',
     discovery: repository,
+    emoji: options.emoji ?? null,
     media: options.media ?? null,
     messages: repository,
     publicApi,
@@ -60,6 +65,7 @@ export function insertChannel(
   channel: {
     enabled?: boolean;
     id: string;
+    linkedChatId?: string | null;
     telegramChatId: string;
     title: string;
     username: string | null;
@@ -67,13 +73,15 @@ export function insertChannel(
 ): void {
   const now = new Date().toISOString();
   db.prepare(
-    `INSERT INTO channels (id, telegram_chat_id, title, username, enabled, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO channels
+       (id, telegram_chat_id, title, username, linked_chat_id, enabled, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     channel.id,
     channel.telegramChatId,
     channel.title,
     channel.username,
+    channel.linkedChatId ?? null,
     channel.enabled === false ? 0 : 1,
     now,
     now,

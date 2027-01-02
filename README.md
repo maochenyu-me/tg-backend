@@ -15,9 +15,11 @@
   - 全文搜索（SQLite FTS5 trigram，3 字以上支持相关度/最新排序，1–2 字需单频道 + 31 天内）
   - 全局 / 单频道 RSS 2.0（最多 50 条，支持 ETag / 304 / HEAD）
   - 媒体代理 `/api/v1/media/<id>`（Range / ETag），或配置后直接返回 S3/CDN 公网地址
+  - 表情回应 `reactions` 与评论数 `commentCount` 内嵌在每条消息上；`/api/v1/messages/:id/comments` 分页评论；`/api/v1/emoji/:id` 自定义表情代理
+- **表情回应与评论（schema v2）**：`message_reaction_count` 实时入库（全量替换），`kodama reactions backfill` 从 `t.me/s` 页面回填历史回应；频道关联讨论组的评论自动入库（需把 Bot 加为讨论组管理员，`kodama doctor` 会提醒），支持编辑与回复关系
 - **媒体缓存（可选）**：worker 用 Bot API `getFile` 下载 photo / animation / video（单文件 ≤20MB，photo ≤10MB）并上传到 S3 兼容存储（Cloudflare R2、阿里云 OSS、腾讯云 COS、MinIO 等）；超过 20MB 或下载失败标记为不可用，消息里仍保留 `sourceUrl`
 - **消息隐藏**：`kodama message hide/unhide` 软隐藏任意消息，从公开列表、搜索、RSS、媒体中立即消失且可恢复
-- **CLI `kodama`**：`serve` / `worker` / `migrate` / `channel` / `message` / `media` / `updates` / `doctor`
+- **CLI `kodama`**：`serve` / `worker` / `migrate` / `channel`（含 `refresh`）/ `message` / `media` / `reactions backfill` / `updates` / `doctor`
 - **GitHub Actions**：`CI`（typecheck + test + build）与 `Docker image`（构建并推送 `ghcr.io/maochenyu-me/tg-backend`）
 
 ## 快速开始（本地）

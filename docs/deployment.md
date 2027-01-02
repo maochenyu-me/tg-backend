@@ -167,7 +167,7 @@ docker compose up -d
 docker compose logs --tail=50 koharu
 ```
 
-`serve` 启动时自动执行 SQLite 迁移（目前仅 v1，幂等）。升级前建议做一次上面的备份。
+`serve` 启动时自动执行 SQLite 迁移（当前 schema v2：v1→v2 会新增 `channels.linked_chat_id`、`message_reactions`、`comments`，幂等）。升级前建议做一次上面的备份。
 
 回滚：在 `.env` 指定旧镜像 tag（如 `docker compose` 里把 `image:` 改成 `ghcr.io/maochenyu-me/tg-backend:sha-<旧提交>`），需要时用备份的 SQLite 文件恢复，再 `docker compose up -d`。
 

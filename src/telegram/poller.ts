@@ -4,20 +4,51 @@ import { bindTelegramBot, getMeta, setMeta, TELEGRAM_UPDATE_OFFSET_KEY } from '.
 import type { Db } from '../db/database.js';
 import { abortableSleep, safeErrorMessage } from '../util.js';
 import type { TelegramApi, TelegramGetUpdatesOptions } from './api.js';
-import { findChannelByChatId } from './channels.js';
+import { type ChannelIdentity, findChannelByChatId, findChannelByLinkedChatId } from './channels.js';
 
 export const TELEGRAM_POLLING_OPTIONS = {
-  allowed_updates: ['channel_post', 'edited_channel_post'] as const,
+  allowed_updates: [
+    'channel_post',
+    'edited_channel_post',
+    'message',
+    'edited_message',
+    'message_reaction_count',
+  ] as const,
   limit: 100,
   timeout: 30,
 };
 
-export function extractChannelChatId(update: Update): string | null {
-  const message = update.channel_post ?? update.edited_channel_post;
-  if (!message || message.chat.type !== 'channel') {
-    return null;
+/**
+ * Maps an update to the configured channel it belongs to:
+ * - channel posts and reaction counts arrive in the channel chat itself;
+ * - messages and edits in a channel's linked discussion group belong to that
+ *   channel.
+ * Anything else (other groups, private chats) returns null and is dropped
+ * without being queued.
+ */
+export function resolveUpdateChannel(db: Db, update: Update): ChannelIdentity | null {
+  if (update.channel_post || update.edited_channel_post) {
+    const message = update.channel_post ?? update.edited_channel_post;
+    if (!message || message.chat.type !== 'channel') {
+      return null;
+    }
+    return findChannelByChatId(db, BigInt(message.chat.id).toString());
   }
-  return BigInt(message.chat.id).toString();
+  if (update.message_reaction_count) {
+    const chat = update.message_reaction_count.chat;
+    if (chat.type !== 'channel') {
+      return null;
+    }
+    return findChannelByChatId(db, BigInt(chat.id).toString());
+  }
+  if (update.message || update.edited_message) {
+    const message = update.message ?? update.edited_message;
+    if (!message || (message.chat.type !== 'supergroup' && message.chat.type !== 'group')) {
+      return null;
+    }
+    return findChannelByLinkedChatId(db, BigInt(message.chat.id).toString());
+  }
+  return null;
 }
 
 export function getUpdateOffset(db: Db): number | null {
@@ -90,11 +121,7 @@ export class TelegramPoller {
         if (maxUpdateId === null || updateId > maxUpdateId) {
           maxUpdateId = updateId;
         }
-        const chatId = extractChannelChatId(update);
-        if (chatId === null) {
-          continue;
-        }
-        const channel = findChannelByChatId(db, chatId);
+        const channel = resolveUpdateChannel(db, update);
         if (!channel || !channel.enabled) {
           continue;
         }

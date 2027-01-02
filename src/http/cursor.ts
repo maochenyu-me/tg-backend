@@ -241,3 +241,72 @@ export function decodeLatestMessageCursor(
     snapshotAt: payload.snapshotAt,
   };
 }
+
+export interface CommentCursor {
+  commentId: string;
+  messageId: string;
+  publishedAt: string;
+}
+
+interface CommentCursorPayload extends CommentCursor {
+  v: 1;
+}
+
+function commentCursorPayload(cursor: CommentCursor): CommentCursorPayload {
+  if (
+    !isCanonicalIsoTimestamp(cursor.publishedAt) ||
+    !isUuid(cursor.commentId) ||
+    !isUuid(cursor.messageId)
+  ) {
+    return invalidCursor();
+  }
+  return {
+    v: 1,
+    commentId: cursor.commentId,
+    messageId: cursor.messageId,
+    publishedAt: cursor.publishedAt,
+  };
+}
+
+export function encodeCommentCursor(cursor: CommentCursor): string {
+  return Buffer.from(JSON.stringify(commentCursorPayload(cursor)), 'utf8').toString('base64url');
+}
+
+export function decodeCommentCursor(encoded: string, messageId: string): CommentCursor {
+  const { json, parsed } = decodePayload(encoded);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return invalidCursor();
+  }
+  const keys = Object.keys(parsed);
+  if (
+    keys.length !== 4 ||
+    !keys.includes('v') ||
+    !keys.includes('commentId') ||
+    !keys.includes('messageId') ||
+    !keys.includes('publishedAt')
+  ) {
+    return invalidCursor();
+  }
+  const candidate = parsed as Partial<CommentCursorPayload>;
+  if (
+    candidate.v !== 1 ||
+    !isCanonicalIsoTimestamp(candidate.publishedAt) ||
+    !isUuid(candidate.commentId) ||
+    !isUuid(candidate.messageId)
+  ) {
+    return invalidCursor();
+  }
+  const payload = commentCursorPayload({
+    commentId: candidate.commentId,
+    messageId: candidate.messageId,
+    publishedAt: candidate.publishedAt,
+  });
+  if (JSON.stringify(payload) !== json || payload.messageId !== messageId.toLowerCase()) {
+    return invalidCursor();
+  }
+  return {
+    commentId: payload.commentId,
+    messageId: payload.messageId,
+    publishedAt: payload.publishedAt,
+  };
+}

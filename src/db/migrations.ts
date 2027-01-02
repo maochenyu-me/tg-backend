@@ -1,6 +1,6 @@
 import type { Db } from './database.js';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 const MIGRATION_1 = `
 CREATE TABLE meta (
@@ -101,6 +101,45 @@ CREATE TABLE telegram_updates (
 CREATE INDEX telegram_updates_status_idx ON telegram_updates (status, update_id);
 `;
 
+const MIGRATION_2 = `
+ALTER TABLE channels ADD COLUMN linked_chat_id TEXT;
+
+CREATE TABLE message_reactions (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('emoji', 'custom_emoji', 'paid')),
+  emoji TEXT,
+  custom_emoji_id TEXT,
+  total_count INTEGER NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (message_id, position)
+);
+
+CREATE TABLE comments (
+  id TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  telegram_chat_id TEXT NOT NULL,
+  telegram_message_id TEXT NOT NULL,
+  reply_to_comment_id TEXT REFERENCES comments(id) ON DELETE SET NULL,
+  author_user_id TEXT,
+  author_name TEXT NOT NULL,
+  author_username TEXT,
+  text TEXT NOT NULL,
+  entities_json TEXT NOT NULL DEFAULT '[]',
+  published_at TEXT NOT NULL,
+  edited_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (telegram_chat_id, telegram_message_id)
+);
+
+CREATE INDEX comments_message_published_idx ON comments (message_id, published_at ASC, id ASC);
+`;
+
+/** Index i holds the SQL that upgrades schema version i to i + 1. */
+export const MIGRATIONS: readonly string[] = [MIGRATION_1, MIGRATION_2];
+
 export interface MigrationResult {
   from: number;
   to: number;
@@ -118,8 +157,12 @@ export function migrate(db: Db): MigrationResult {
   }
 
   db.transaction(() => {
-    if (current < 1) {
-      db.exec(MIGRATION_1);
+    for (let version = current; version < SCHEMA_VERSION; version += 1) {
+      const sql = MIGRATIONS[version];
+      if (sql === undefined) {
+        throw new Error(`Missing migration from schema version ${version}`);
+      }
+      db.exec(sql);
     }
     db.pragma(`user_version = ${SCHEMA_VERSION}`);
   })();

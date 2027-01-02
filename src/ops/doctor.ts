@@ -20,6 +20,7 @@ export interface DoctorOptions {
 }
 
 interface EnabledChannelRow {
+  linkedChatId: string | null;
   telegramChatId: string;
   title: string;
 }
@@ -71,7 +72,8 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorCheck[]> 
 
   const channels = options.db
     .prepare(
-      'SELECT telegram_chat_id AS telegramChatId, title FROM channels WHERE enabled = 1 ORDER BY title ASC',
+      `SELECT telegram_chat_id AS telegramChatId, title, linked_chat_id AS linkedChatId
+       FROM channels WHERE enabled = 1 ORDER BY title ASC`,
     )
     .all() as EnabledChannelRow[];
 
@@ -112,6 +114,31 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorCheck[]> 
         name: 'channel',
         ok: false,
       });
+    }
+
+    if (channel.linkedChatId !== null) {
+      try {
+        const linkedChatId = telegramIdAsNumber(BigInt(channel.linkedChatId));
+        const member = await options.api.getChatMember(linkedChatId, telegramIdAsNumber(botId));
+        const admin = member.status === 'administrator' || member.status === 'creator';
+        checks.push({
+          critical: false,
+          detail: `${channel.title} discussion group (${channel.linkedChatId}): bot is ${
+            admin
+              ? member.status
+              : `not an administrator (status: ${member.status}); add the bot to the discussion group as an administrator to collect comments`
+          }`,
+          name: 'discussion group',
+          ok: admin,
+        });
+      } catch (error) {
+        checks.push({
+          critical: false,
+          detail: `${channel.title} discussion group (${channel.linkedChatId}): ${safeErrorMessage(error)}`,
+          name: 'discussion group',
+          ok: false,
+        });
+      }
     }
   }
 

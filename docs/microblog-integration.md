@@ -91,6 +91,10 @@
   ],
   "mediaGroupId": null,
   "publishedAt": "2027-01-01T12:13:02.000Z",
+  "reactions": [
+    { "type": "emoji", "emoji": "❤", "customEmojiId": null, "customEmojiUrl": null, "count": 1 }
+  ],
+  "commentCount": 0,
   "revision": 1,
   "sourceUrl": "https://t.me/kemiaoshuoshuo/34"
 }
@@ -101,6 +105,8 @@
 | `id` | string (uuid) | 站内消息 ID，详情/前后文接口用它。**稳定不变**（编辑后也不变） |
 | `publishedAt` | string (ISO UTC) | 发布时间。列表排序、分页、展示都以它为准 |
 | `revision` | number | 当前版本号。`1` 为原始版本；被编辑过则 >1。列表/详情永远只返回**最新版本** |
+| `reactions` | PublicReaction[] | 表情回应列表（见 §2.6）；无回应为 `[]` |
+| `commentCount` | number | 讨论组里归属这条说说的评论数（见 §2.7 / §3.7）；无评论为 `0` |
 | `channel` | PublicChannel | 所属频道 |
 | `authorSignature` | string \| null | 频道内的作者署名（Telegram 的 author_signature），通常为 null |
 | `sourceUrl` | string \| null | Telegram 原消息链接（`https://t.me/<username>/<messageId>`），适合做「查看原文」外链；频道无 username 时为 null |
@@ -188,6 +194,53 @@ media[].originalUrl 有值  → 正常展示图片/视频
 media[].originalUrl 为 null 且 sourceUrl 有值 → 显示占位图 + 「在 Telegram 查看」
 ```
 
+### 2.6 PublicReaction（表情回应）
+
+```json
+{ "type": "emoji", "emoji": "💩", "customEmojiId": null, "customEmojiUrl": null, "count": 1 }
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `type` | `"emoji"` / `"custom_emoji"` / `"paid"` | 普通表情 / Telegram 自定义表情 / 付费 ⭐ 反应 |
+| `emoji` | string 或 null | `type=emoji` 时的 Unicode 字符（如 `"💩"`、`"❤"`），其它类型为 `null` |
+| `customEmojiId` | string 或 null | `type=custom_emoji` 时的数字 ID，其它为 `null` |
+| `customEmojiUrl` | string 或 null | `type=custom_emoji` 时的**相对路径** `/api/v1/emoji/<id>`（本 API 代理的图片，见 §3.8），其它为 `null`；用 API Base URL 拼全 |
+| `count` | number | 计数（≥1） |
+
+- 每次 Telegram 推送的是**全量计数**（替换语义），旧的反应会直接消失，不用做增量。
+- `type=paid` 只有计数，没有可显示的 emoji 图片（可显示 ⭐ 或直接显示数字）。
+- 没有反应时 `reactions` 是 `[]`。
+
+### 2.7 PublicComment（评论）
+
+```json
+{
+  "id": "b1e2c3d4-1111-4222-8333-444444444444",
+  "author": { "name": "克喵", "username": "kemiao", "userId": "123456789" },
+  "text": "好耶",
+  "html": "好耶",
+  "publishedAt": "2027-01-02T01:30:00.000Z",
+  "editedAt": null,
+  "replyTo": null
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string (uuid) | 评论 ID |
+| `author.name` | string | 显示名（`first_name last_name`；匿名管理员用频道/群名） |
+| `author.username` | string 或 null | Telegram 用户名，可能为 `null` |
+| `author.userId` | string 或 null | 数字用户 ID（字符串），匿名管理员为 `null` |
+| `text` | string | 纯文本，可能是空字符串（纯贴纸/图片评论） |
+| `html` | string 或 null | 安全 HTML（与 `content.html` 同一套渲染）；`text` 为空时为 `null` |
+| `publishedAt` | string (ISO UTC) | 评论时间 |
+| `editedAt` | string 或 null | 被编辑过的时间，否则 `null` |
+| `replyTo` | `{ id, authorName }` 或 null | 回复了另一条评论时给出被回复评论的 id 与作者名，否则 `null` |
+
+- 评论来自频道的**关联讨论组**（Telegram 频道的评论区），按 `publishedAt ASC, id ASC`（旧→新，像聊天记录）返回。
+- 评论只在 Bot 被加入讨论组之后才会被采集；历史评论与 Bot 不在讨论组时的评论都没有。没有评论时接口返回空列表，不报错。
+
 ---
 
 ## 3. 接口清单
@@ -202,6 +255,8 @@ media[].originalUrl 为 null 且 sourceUrl 有值 → 显示占位图 + 「在 T
 | GET | `/api/v1/messages?channel=<id>` | 单频道分页列表 |
 | GET | `/api/v1/messages/<id>` | 单条详情 |
 | GET | `/api/v1/messages/<id>/context` | 前后条导航（详情页用） |
+| GET | `/api/v1/messages/<id>/comments` | 评论列表（详情页评论区用，§3.7） |
+| GET | `/api/v1/emoji/<emojiId>` | 自定义表情图片代理（§3.8） |
 | GET | `/api/v1/search/messages?q=<词>` | 全文搜索 |
 | GET | `/api/v1/rss.xml` | 全站 RSS 2.0 |
 | GET | `/api/v1/channels/<id>/rss.xml` | 单频道 RSS 2.0 |
@@ -270,7 +325,42 @@ media[].originalUrl 为 null 且 sourceUrl 有值 → 显示占位图 + 「在 T
 - 没有相邻消息时为 `null`
 - 隐藏的消息不会作为相邻项出现
 
-### 3.7 `GET /api/v1/search/messages`
+### 3.7 `GET /api/v1/messages/<id>/comments`
+
+返回这条说说的评论（来自频道关联讨论组），按 `publishedAt ASC, id ASC`（旧→新）排序。
+
+| 参数 | 必需 | 说明 |
+| --- | --- | --- |
+| `limit` | 否 | 1–50，默认 20 |
+| `cursor` | 否 | 上一页的 `nextCursor`，原样回传（绑定这条消息） |
+
+响应：
+
+```json
+{
+  "items": [PublicComment],
+  "nextCursor": "<opaque>|null"
+}
+```
+
+- 消息不存在或已被隐藏 → `404 message_not_found`；非法消息 ID → `400 invalid_message_id`；`limit` 越界 → `400 invalid_limit`；cursor 损坏或属于别的消息 → `400 invalid_cursor`。
+- 没有评论（或频道没开讨论组 / Bot 不在讨论组）→ `{ "items": [], "nextCursor": null }`，不是错误。
+
+```bash
+curl "$BASE/api/v1/messages/<messageId>/comments?limit=20"
+curl "$BASE/api/v1/messages/<messageId>/comments?limit=20&cursor=<nextCursor>"
+```
+
+### 3.8 `GET /api/v1/emoji/<emojiId>`
+
+自定义表情图片代理：`PublicReaction.customEmojiUrl` 给出的 `/api/v1/emoji/<id>` 就指向这里（服务端从 t.me 取图并缓存）。
+
+- 成功：`200`，`Content-Type: image/webp`，`Cache-Control: public, max-age=86400`，带 `ETag`，支持 `If-None-Match`（`304`）与 `HEAD`。
+- 取不到：`404 emoji_not_found`；非数字 id：`400 invalid_emoji_id`。
+- 用法：`<img :src="resolveApiUrl(reaction.customEmojiUrl)" width="16" height="16" alt="">`，失败时用占位（如显示 🔘 或省略）即可。
+- **注意**：它是图片，不是 JSON，别用解析 JSON 的封装去请求它（现有同源代理/缓存层对非 JSON 应透传）。
+
+### 3.9 `GET /api/v1/search/messages`
 
 | 参数 | 必需 | 说明 |
 | --- | --- | --- |
@@ -328,7 +418,7 @@ curl --get "https://tg-api.518339.xyz/api/v1/search/messages" \
   --data-urlencode "sort=newest"
 ```
 
-### 3.8 RSS
+### 3.10 RSS
 
 ```
 GET|HEAD /api/v1/rss.xml                    # 全站
@@ -342,13 +432,13 @@ GET|HEAD /api/v1/channels/<id>/rss.xml      # 单频道
 - 支持 `If-None-Match`（304）和 `HEAD`
 - 适合直接做成站点的「订阅」入口，或用 `/api/v1/rss.xml` 投喂 RSS 阅读器做二次聚合
 
-### 3.9 `GET /api/v1/media/<mediaId>`
+### 3.11 `GET /api/v1/media/<mediaId>`
 
 媒体代理路由：服务端从对象存储读出并流式返回，支持 `Range`（视频拖动进度条）、`ETag`、`304`。
 
 > 一般**不需要**用这个：`media[].originalUrl` 已经是国内可直连的 CDN 地址（当前部署是缤纷云直链）。只有运营者关闭直链模式时才回落到本代理，此时 `originalUrl` 会是相对路径 `/api/v1/media/<id>`，用 Base URL 拼全即可。
 
-### 3.10 错误响应统一格式
+### 3.12 错误响应统一格式
 
 ```json
 { "error": { "code": "message_not_found", "message": "Message was not found" } }
@@ -371,8 +461,9 @@ GET|HEAD /api/v1/channels/<id>/rss.xml      # 单频道
 ### 详情页
 
 ```
-GET /api/v1/messages/<id>                 → 正文
-GET /api/v1/messages/<id>/context         → 上一条 / 下一条导航
+GET /api/v1/messages/<id>                    → 正文（含 reactions、commentCount）
+GET /api/v1/messages/<id>/context            → 上一条 / 下一条导航
+GET /api/v1/messages/<id>/comments?limit=20  → 评论区首屏；「加载更多」带 cursor
 ```
 
 ### 搜索页
@@ -460,6 +551,30 @@ function linkifyHashtags(text, entities) {
 
 `sourceUrl` 是 Telegram 原帖地址，适合做「查看原文 / 在 Telegram 打开」外链，记得 `target="_blank" rel="noopener noreferrer"`。
 
+### 5.7 表情回应与评论区
+
+**表情回应（卡片 + 详情都显示）**：`message.reactions` 为空数组就不渲染。每项渲染成只读的胶囊（圆角 999px 的小 chip）：
+
+```html
+<span class="reaction" v-for="r in message.reactions" :key="r.type + (r.emoji ?? r.customEmojiId ?? 'paid')">
+  <img v-if="r.type === 'custom_emoji' && r.customEmojiUrl" :src="resolveApiUrl(r.customEmojiUrl)" width="16" height="16" alt="">
+  <template v-else>{{ r.type === 'paid' ? '⭐' : r.emoji }}</template>
+  <span class="count">{{ r.count }}</span>
+</span>
+```
+
+**评论数（卡片底部）**：`message.commentCount > 0` 时显示一个评论气泡图标 + 数字，点击跳到详情页评论区（如 `/memo/<id>#comments`）。
+
+**评论区（只在详情页）**：
+
+- 标题「评论 N」（N 就是 `message.commentCount`）。
+- 列表用 `GET /api/v1/messages/<id>/comments`，每项是 `CommentItem`：首字圆形头像（用 `author.name` 首字 + 按名字 hash 取底色）、作者名、相对时间（`publishedAt`，`editedAt` 非空时可加「已编辑」）、正文（`<div class="post-body" v-html="html">`，`html` 为 null 时显示 `text`），`replyTo` 非空时显示「回复 @作者名」。
+- 「加载更多」按钮用 `nextCursor` 分页（`limit` 建议 20），没有 `nextCursor` 就隐藏按钮。
+- 空态：「还没有评论」，可附「去 Telegram 评论」外链（`sourceUrl`，没有就不显示）。
+- 评论接口 404（说说被隐藏）时显示错误态即可，页面本身已经由详情接口处理。
+
+**只读**：本站不能点表情、不能发评论、不能点赞；这些都是只读展示。
+
 ---
 
 ## 6. 建议的信息架构（微博客站点）
@@ -467,7 +582,7 @@ function linkifyHashtags(text, entities) {
 | 页面 | 数据来源 | 说明 |
 | --- | --- | --- |
 | 首页 / 时间线 | `/api/v1/messages/latest` | 卡片流 + 无限滚动或「加载更多」，可带频道筛选 chips |
-| 说说详情 | `/api/v1/messages/:id` + `/context` | 正文、媒体、上一条/下一条、原文链接 |
+| 说说详情 | `/api/v1/messages/:id` + `/context` + `/comments` | 正文、媒体、表情回应、上一条/下一条、评论区、原文链接 |
 | 搜索 | `/api/v1/search/messages` | 支持关键词 + 时间范围 + 频道；注意 1–2 字的限制要在 UI 上提前提示 |
 | 标签页（可选） | 由 `entities.hashtag` 聚合 | 无服务端聚合接口，构建期生成或前端聚合 |
 | 归档（可选） | `/api/v1/messages?channel=` 逐页拉取 | 按月分组、按年归档 |
@@ -600,6 +715,15 @@ export async function getAllMoments(maxPages = 10) {
 11. **搜索是字面量子串**
     不做分词/模糊匹配，`%`、`_`、`\` 都是普通字符，不会命中「近似词」。
 
+12. **评论功能的边界**
+    评论来自频道的讨论组，Bot 不在讨论组里（或频道没开讨论组）时就永远没有评论（`commentCount: 0`、评论接口返回空列表）。评论只存文本（没有评论图片/贴纸/头像）。评论按时间正序返回（旧→新）。
+13. **`customEmojiUrl` 是相对路径**
+    `custom_emoji` 反应的图片地址是 `/api/v1/emoji/<id>`（不是完整 URL），需要拼 API Base URL。它是 `image/webp` 图片，失败时可退化显示（例如显示 ⭐ 或省略这个反应）。
+14. **`reactions` / `commentCount` 可能缺失**
+    对接的是旧版本服务时响应里没有这两个字段，前端请用 `message.reactions ?? []`、`message.commentCount ?? 0` 兜底。
+15. **评论数可能比已加载的评论多**
+    `commentCount` 是总数，评论列表是分页的——标题用 `commentCount`，列表只显示已加载的部分。
+
 ---
 
 ## 9. 速查表
@@ -615,6 +739,8 @@ curl "$BASE/api/v1/messages/latest?channel=$CH&limit=20"
 curl "$BASE/api/v1/messages?channel=$CH&limit=50"
 curl "$BASE/api/v1/messages/<messageId>"
 curl "$BASE/api/v1/messages/<messageId>/context"
+curl "$BASE/api/v1/messages/<messageId>/comments?limit=20"
+curl -o emoji.webp "$BASE/api/v1/emoji/<customEmojiId>"
 curl --get "$BASE/api/v1/search/messages" --data-urlencode "q=塔罗"
 curl "$BASE/api/v1/rss.xml"
 curl "$BASE/api/v1/channels/$CH/rss.xml"
@@ -633,9 +759,10 @@ curl "$BASE/api/v1/channels/$CH/rss.xml"
 - 数据源只有一个：上面的只读 JSON API（Base URL 见文档）。不要假设有写接口、登录、评论、点赞服务端；这些若要保留只能纯前端本地实现。
 - 优先采用静态生成（Astro / Next SSG / 纯 HTML）在构建期抓取数据，避免浏览器直连受 CORS 限制和限流影响。
 - 视觉风格：极简、留白多、正文优先、浅色/深色双主题，中文排版舒适（行高 1.75 左右），移动端优先，单列最大宽度约 680–720px。
-- 内容单元是「说说卡片」：时间（相对时间 + hover 显示完整时间）、正文（渲染 content.html，支持 spoiler 点击揭示）、媒体（1 图大图、2 图并排、3 图以上九宫格；视频用 <video>）、话题标签（从 entities 提取并链接）、底部「原文」外链（sourceUrl）与「已编辑」标记（revision > 1）。
-- 必须处理：空媒体、originalUrl 为 null 的兜底、详情 404、加载更多（nextCursor）、搜索的 1–2 字短查询限制（自动补单频道 + 近 30 天窗口 + sort=newest）、fileSize 是字符串、时间全部走 UTC 转本地。
-- 需要的页面：首页时间线（无限滚动或加载更多）、说说详情（含上一条/下一条）、搜索页（关键词 + 时间范围 + 频道筛选）、标签页（由 hashtag 聚合）、RSS 订阅入口（<link rel="alternate">）、关于页。
+- 内容单元是「说说卡片」：时间（相对时间 + hover 显示完整时间）、正文（渲染 content.html，支持 spoiler 点击揭示）、媒体（1 图大图、2 图并排、3 图以上九宫格；视频用 <video>）、话题标签（从 entities 提取并链接）、表情回应胶囊（reactions 数组，emoji 直接显示字符、custom_emoji 用 customEmojiUrl 的 <img>、paid 显示 ⭐，后跟 count；空数组不显示）、评论数（commentCount > 0 时显示图标 + 数字，链接到详情页评论区）、底部「原文」外链（sourceUrl）与「已编辑」标记（revision > 1）。
+- 详情页要有评论区：用 GET /api/v1/messages/<id>/comments 分页加载（limit 20，nextCursor 加载更多），每条评论显示首字头像、作者名、相对时间、正文（v-html 用 html，html 为 null 用 text）、replyTo 时显示「回复 @作者名」；空态「还没有评论」；只读、不能发评论或点表情。
+- 必须处理：空媒体、originalUrl 为 null 的兜底、详情 404、加载更多（nextCursor）、搜索的 1–2 字短查询限制（自动补单频道 + 近 30 天窗口 + sort=newest）、fileSize 是字符串、时间全部走 UTC 转本地、reactions / commentCount 缺失时用 ?? [] / ?? 0 兜底、customEmojiUrl 是相对路径需要拼 Base URL。
+- 需要的页面：首页时间线（无限滚动或加载更多）、说说详情（含上一条/下一条 + 评论区）、搜索页（关键词 + 时间范围 + 频道筛选）、标签页（由 hashtag 聚合）、RSS 订阅入口（<link rel="alternate">）、关于页。
 - 额外：生成 sitemap.xml、每页正确的 <title>/<meta description>（用纯文本摘要）、OG 卡片（首图用 media[0].originalUrl）、以及一个可按月归档的归档页。
 
 请先给出信息架构 + 组件拆分 + 数据获取层（含类型定义）的设计，再输出可运行的代码（含样式）。使用 TypeScript。
@@ -671,6 +798,26 @@ export interface MessageEntity {
   unixTime?: number;
 }
 
+export interface PublicReaction {
+  type: 'emoji' | 'custom_emoji' | 'paid';
+  emoji: string | null;
+  customEmojiId: string | null;
+  customEmojiUrl: string | null;   // 相对路径 /api/v1/emoji/<id>
+  count: number;
+}
+
+export interface PublicComment {
+  id: string;
+  author: { name: string; username: string | null; userId: string | null };
+  text: string;
+  html: string | null;
+  publishedAt: string;             // UTC ISO 8601
+  editedAt: string | null;
+  replyTo: { id: string; authorName: string } | null;
+}
+
+export interface CommentPage { items: PublicComment[]; nextCursor: string | null }
+
 export interface PublicMessage {
   id: string;
   publishedAt: string;            // UTC ISO 8601
@@ -685,6 +832,8 @@ export interface PublicMessage {
     entities: MessageEntity[];
   };
   media: PublicMedia[];
+  reactions: PublicReaction[];
+  commentCount: number;
   sourceUrl: string | null;
 }
 

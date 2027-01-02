@@ -127,7 +127,7 @@ kodama channel add --telegram-id -1001234567890 [--json]
 - `--telegram-id`（必填）：Telegram 频道数字 ID，必须是负数（`-100...` 开头，可通过各种 Telegram ID 工具或转发消息给机器人获取）。
 - 执行内容：
   1. 调用 `getMe`，并把数据库绑定到该 Bot 的 numeric ID（首次绑定后不能换 Bot，换 Bot 会报错）；
-  2. 调用 `getChat` 读取频道标题与 username（因此 Bot 需要能访问该频道，建议先把它设为频道管理员）；
+  2. 调用 `getChat` 读取频道标题、username 与关联讨论组 `linked_chat_id`（评论功能用；因此 Bot 需要能访问该频道，建议先把它设为频道管理员）；
   3. 写入白名单并启用，生成一个稳定的 suite channel UUID。
 - 输出（文本）：
 
@@ -146,6 +146,7 @@ Added channel 某频道 (-1001234567890)
   "enabled": true,
   "id": "019bf894-2b6c-7b18-bd70-0ad6349a4af1",
   "lastMessageAt": null,
+  "linkedChatId": "-1003965744503",
   "messageCount": 0,
   "telegramChatId": "-1001234567890",
   "title": "某频道",
@@ -168,6 +169,7 @@ kodama channel list [--json]
 ```
 
 - 文本输出表格列：`ID`、`TELEGRAM ID`、`ENABLED`、`MESSAGES`、`LAST MESSAGE`、`TITLE`、`USERNAME`。
+- 每个 `ChannelListItem` 还带 `linkedChatId`（关联讨论组的 chat id，没有则为 `null`）。
 - `--json` 输出 `{ "items": ChannelListItem[] }`，字段同 `channel add --json`。
 - 没有任何频道时文本输出提示，退出码仍为 0。
 
@@ -181,6 +183,17 @@ kodama channel disable --telegram-id -1001234567890
 - `disable` 只停止未来采集，不删除已归档消息；停用期间的 update 会随 Bot 级 offset 推进而不再补回。
 - 重新 `enable` 后恢复采集。
 - 频道不存在时报错并退出码 1。
+### `kodama channel refresh [<chatId>] [--json]`
+
+```bash
+kodama channel refresh                         # 刷新全部频道
+kodama channel refresh -1001234567890 [--json] # 只刷新一个频道
+```
+
+- 重新调用 `getChat`，把频道的 `title`、`username`、`linked_chat_id`（关联讨论组，评论采集用）同步进数据库。
+- 不传 `<chatId>` 时刷新数据库里的全部频道；也可以写 `--telegram-id <chatId>`。
+- 例如刚在 Telegram 里给频道开了讨论组、或改了频道 username 后跑一次即可（`--json` 输出 `{ changed, linkedChatId, telegramChatId, title, username }` 或 `{ items: [...] }`）。
+- 频道不存在退出码 1。
 
 ---
 
@@ -209,6 +222,51 @@ kodama message unhide 019bf895-0e70-7881-83b3-471b8dbb1b33
 ```
 
 - 恢复被隐藏的消息。未隐藏时输出 `Message ... is not hidden.`（退出码 0）。
+
+---
+
+## `kodama reactions`
+
+表情回应（reactions）相关命令。实时回应由 Bot 的 `message_reaction_count` 更新自动入库；该命令用于给历史消息补录回应。
+
+### `kodama reactions backfill [--channel <chatId>] [--json]`
+
+```bash
+kodama reactions backfill
+kodama reactions backfill --channel -1001234567890
+kodama reactions backfill --json
+```
+
+- 服务端抓取 `https://t.me/s/<username>` 页面（用 `?before=<id>` 向更早翻页，默认最多 20 页；翻到数据库里最旧的一条消息即停），解析 `tgme_widget_message_reactions` 块，按 `data-post` 的消息 id 对齐 `messages.telegram_message_id`，**全量替换**写入 `message_reactions`（幂等；页面上没有回应的已覆盖消息会被清空）。
+- 翻页没覆盖到的数据库消息（太旧等）会回退抓单帖 `https://t.me/<username>/<id>?embed=1`（默认每个频道最多 50 次）。仍取不到的消息保持原样不动，计入 `messagesUnavailable`。
+- 每次请求之间有 500ms 节流；页面请求失败（网络错误/非 200/超时 15s）不会中断整体，也会跳过该消息。
+- 只对配置了公开 `username` 的频道有效；没 username 的频道会出现在 `skipped` 里并说明原因。
+- `--channel <chatId>`：只处理指定 telegram chat id 的频道（找不到时退出码 1）。
+- `--json` 输出汇总对象：
+
+```json
+{
+  "channels": [
+    {
+      "channelId": "019bf894-...",
+      "error": null,
+      "messagesUnavailable": 0,
+      "messagesUpdated": 3,
+      "messagesWithReactions": 1,
+      "pagesFetched": 1,
+      "postsScanned": 20,
+      "requests": 1,
+      "telegramChatId": "-1001234567890",
+      "title": "塔罗会",
+      "username": "kemiaoshuoshuo"
+    }
+  ],
+  "skipped": []
+}
+```
+
+- 文本输出为同样内容的表格汇总（列：`CHANNEL`、`USERNAME`、`UPDATED`、`WITH REACTIONS`、`UNAVAILABLE`、`PAGES`、`REQUESTS`）。
+- 退出码：`0` 成功；`1` 用法错误、指定的 `--channel` 不存在、或某个频道处理出错（`error` 非空，同时打印到 stderr）。
 
 ---
 
@@ -328,16 +386,18 @@ kodama doctor
 | `telegram bot` | `getMe` 成功（打印 `@username (id ...)`） | 是 |
 | `bot binding` | 数据库绑定 Bot 与 token 对应的 Bot 一致（未绑定时提示将绑定） | 是 |
 | `channel`（每个启用频道一条） | `getChat` 成功且 Bot 是频道管理员/创建者 | 是 |
+| `discussion group`（每个有 `linked_chat_id` 的启用频道一条） | Bot 是关联讨论组的管理员/创建者；不是时提示把 Bot 加进讨论组（评论采集需要） | 否（仅提醒，不影响退出码） |
 | `media storage` | S3 已配置时 `HeadBucket` 成功；未配置时提示已禁用 | 是（配置了才检查） |
 
 示例输出：
 
 ```text
 [ok  ] public origin: https://api.example.com
-[ok  ] database: /data/koharu.sqlite (schema v1, expected v1)
+[ok  ] database: /data/koharu.sqlite (schema v2, expected v2)
 [ok  ] telegram bot: @my_bot (id 123456789)
 [ok  ] bot binding: bound to bot 123456789
 [ok  ] channel: 某频道 (-1001234567890): bot is administrator
+[ok  ] discussion group: 某频道 discussion group (-1003965744503): bot is administrator
 [ok  ] media storage: S3 bucket is reachable
 ```
 
@@ -364,6 +424,15 @@ kodama updates retry <update-id>     # 或者：kodama updates skip <update-id>
 # 媒体下载失败后重试
 kodama media status
 kodama media retry --all
+
+# 给历史消息补录表情回应（或在停机/重启后重新同步一次）
+kodama reactions backfill
+
+# 频道开了讨论组 / 换了 username 后同步元数据（含 linked_chat_id）
+kodama channel refresh
+
+# Bot 被拉进讨论组后再诊断一次（discussion group 一项应变成 ok）
+kodama doctor
 ```
 
 ## 退出码

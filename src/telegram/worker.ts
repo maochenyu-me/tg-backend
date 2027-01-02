@@ -3,6 +3,11 @@ import type { Db } from '../db/database.js';
 import { ingestChannelPost } from '../messages/ingest.js';
 import { abortableSleep, safeErrorMessage } from '../util.js';
 import { normalizeChannelUpdate } from './normalize.js';
+import {
+  applyDiscussionEdit,
+  applyDiscussionMessage,
+  applyReactionCountUpdate,
+} from './update-handlers.js';
 
 export const MAX_UPDATE_ATTEMPTS = 10;
 
@@ -23,6 +28,7 @@ interface PendingUpdateRow {
 
 interface WorkerChannelRow {
   enabled: number;
+  linkedChatId: string | null;
   telegramChatId: string;
 }
 
@@ -59,18 +65,60 @@ export function processNextUpdate(
     const update = JSON.parse(row.payload) as Update;
     const channel = db
       .prepare(
-        'SELECT telegram_chat_id AS telegramChatId, enabled FROM channels WHERE id = ?',
+        'SELECT telegram_chat_id AS telegramChatId, linked_chat_id AS linkedChatId, enabled FROM channels WHERE id = ?',
       )
       .get(row.channelId) as WorkerChannelRow | undefined;
     if (!channel) {
       db.prepare('DELETE FROM telegram_updates WHERE update_id = ?').run(row.updateId);
       return 'processed';
     }
+    const channelChatId = BigInt(channel.telegramChatId).toString();
+    const log = options.log;
 
-    const post = normalizeChannelUpdate(update, BigInt(channel.telegramChatId));
     db.transaction(() => {
-      if (post) {
-        ingestChannelPost(db, post, { mediaEnabled: options.mediaEnabled });
+      if (update.channel_post || update.edited_channel_post) {
+        const post = normalizeChannelUpdate(update, BigInt(channel.telegramChatId));
+        if (post) {
+          ingestChannelPost(db, post, { mediaEnabled: options.mediaEnabled });
+        }
+      } else if (update.message_reaction_count) {
+        const reactionUpdate = update.message_reaction_count;
+        if (BigInt(reactionUpdate.chat.id).toString() === channelChatId) {
+          const outcome = applyReactionCountUpdate(db, row.channelId, reactionUpdate);
+          if (outcome === 'message_missing') {
+            log?.(
+              `reaction count for unknown post ${reactionUpdate.message_id} in channel ${channelChatId} ignored`,
+            );
+          }
+        }
+      } else if (update.message) {
+        const message = update.message;
+        if (
+          channel.linkedChatId !== null &&
+          BigInt(message.chat.id).toString() === channel.linkedChatId
+        ) {
+          const outcome = applyDiscussionMessage(db, row.channelId, message);
+          if (outcome === 'root_missing' || outcome === 'ignored') {
+            log?.(
+              `discussion message ${message.message_id} in ${channel.linkedChatId} skipped (${outcome})`,
+            );
+          }
+        }
+      } else if (update.edited_message) {
+        const message = update.edited_message;
+        if (
+          channel.linkedChatId !== null &&
+          BigInt(message.chat.id).toString() === channel.linkedChatId
+        ) {
+          const outcome = applyDiscussionEdit(db, message);
+          if (outcome === 'not_found') {
+            // The original message might have been missed: try to store it like a new comment.
+            const fallback = applyDiscussionMessage(db, row.channelId, message);
+            if (fallback !== 'stored' && fallback !== 'updated') {
+              log?.(`edited discussion message ${message.message_id} ignored (${fallback})`);
+            }
+          }
+        }
       }
       db.prepare('DELETE FROM telegram_updates WHERE update_id = ?').run(row.updateId);
     })();

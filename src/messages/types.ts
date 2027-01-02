@@ -1,4 +1,4 @@
-import type { LatestMessageCursor, MessageCursor } from '../http/cursor.js';
+import type { CommentCursor, LatestMessageCursor, MessageCursor } from '../http/cursor.js';
 import type { NormalizedMediaKind, NormalizedMessageEntity } from '../telegram/types.js';
 import type { MessageFeed } from './rss.js';
 import type { MessageSearchOptions, MessageSearchPage } from './search.js';
@@ -23,9 +23,44 @@ export interface PublicMedia {
   width: number | null;
 }
 
+export type PublicReactionType = 'emoji' | 'custom_emoji' | 'paid';
+
+export interface PublicReaction {
+  count: number;
+  customEmojiId: string | null;
+  customEmojiUrl: string | null;
+  emoji: string | null;
+  type: PublicReactionType;
+}
+
+export interface PublicComment {
+  author: {
+    name: string;
+    userId: string | null;
+    username: string | null;
+  };
+  editedAt: string | null;
+  html: string | null;
+  id: string;
+  publishedAt: string;
+  replyTo: { authorName: string; id: string } | null;
+  text: string;
+}
+
+export interface CommentPage {
+  items: PublicComment[];
+  nextCursor: CommentCursor | null;
+}
+
+export interface CommentListOptions {
+  cursor?: CommentCursor;
+  limit: number;
+}
+
 export interface PublicMessage {
   authorSignature: string | null;
   channel: PublicChannel;
+  commentCount: number;
   content: {
     entities: NormalizedMessageEntity[];
     html: string | null;
@@ -36,6 +71,7 @@ export interface PublicMessage {
   media: PublicMedia[];
   mediaGroupId: string | null;
   publishedAt: string;
+  reactions: PublicReaction[];
   revision: number;
   sourceUrl: string | null;
 }
@@ -78,6 +114,7 @@ export interface MessageReader {
   getMessageContext(id: string): Promise<MessageContext | null>;
   getMessage(id: string): Promise<PublicMessage | null>;
   listChannels(): Promise<PublicChannel[]>;
+  listComments(messageId: string, options: CommentListOptions): Promise<CommentPage | null>;
   listLatestMessages(options: LatestMessageListOptions): Promise<LatestMessagePage>;
   listMessages(channelId: string, options: MessageListOptions): Promise<MessagePage | null>;
 }

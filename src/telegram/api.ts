@@ -1,8 +1,10 @@
 import { Api } from 'grammy';
 import type { ChatFullInfo, ChatMember, File, Update, UserFromGetMe } from 'grammy/types';
 
+export type TelegramUpdateKind = Exclude<keyof Update, 'update_id'>;
+
 export interface TelegramGetUpdatesOptions {
-  allowed_updates: ReadonlyArray<'channel_post' | 'edited_channel_post'>;
+  allowed_updates: ReadonlyArray<TelegramUpdateKind>;
   limit: number;
   offset?: number;
   timeout: number;

@@ -4,6 +4,7 @@ import type { PublicMessage } from '../src/messages/types.js';
 
 const message: PublicMessage = {
   authorSignature: null,
+  commentCount: 0,
   channel: {
     id: '019bf894-2b6c-7b18-bd70-0ad6349a4af1',
     title: 'Koharu & Friends',
@@ -19,6 +20,7 @@ const message: PublicMessage = {
   media: [],
   mediaGroupId: null,
   publishedAt: '2026-07-24T00:00:00.000Z',
+  reactions: [],
   revision: 1,
   sourceUrl: null,
 };

@@ -78,6 +78,48 @@ RateLimit-Reset: <unix 秒>
 
 本服务只缓存 `photo`（≤10MB）、`animation`、`video`（各 ≤20MB）；`audio`、`document`、`voice` 永远为 `unavailable`。
 
+**PublicReaction**（表情回应，schema v2 新增）
+
+```json
+{
+  "type": "emoji",
+  "emoji": "💩",
+  "customEmojiId": null,
+  "customEmojiUrl": null,
+  "count": 1
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `type` | `emoji`（普通表情）/ `custom_emoji`（Telegram 自定义表情）/ `paid`（付费 ⭐ 反应） |
+| `emoji` | `type=emoji` 时的 Unicode 字符（如 `"💩"`），其它类型为 `null` |
+| `customEmojiId` | `type=custom_emoji` 时的数字 ID，其它为 `null` |
+| `customEmojiUrl` | `type=custom_emoji` 时为相对路径 `/api/v1/emoji/<customEmojiId>`（经本 API 代理 t.me 的自定义表情图），其它为 `null`。前端拼上 API origin 使用 |
+| `count` | 该反应的计数（≥1） |
+
+**PublicComment**（评论，schema v2 新增）
+
+```json
+{
+  "id": "<uuid>",
+  "author": { "name": "克喵", "username": "kemiao", "userId": "123456789" },
+  "text": "好耶",
+  "html": "好耶",
+  "publishedAt": "2027-01-02T01:30:00.000Z",
+  "editedAt": null,
+  "replyTo": { "id": "<parent-comment-uuid>", "authorName": "克喵" }
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `author.name` | 显示名（`first_name last_name`；匿名管理员用 `sender_chat.title`） |
+| `author.username` / `author.userId` | 可能为 `null`（匿名管理员） |
+| `text` / `html` | 评论文本与安全 HTML（与 `content.html` 同一套渲染规则；纯媒体无文字评论 `html` 为 `null`） |
+| `editedAt` | 被编辑过的时间，否则 `null` |
+| `replyTo` | 回复了另一条评论时的 `{ id, authorName }`，否则 `null` |
+
 **PublicMessage**
 
 ```json
@@ -94,6 +136,8 @@ RateLimit-Reset: <unix 秒>
   "mediaGroupId": null,
   "authorSignature": null,
   "publishedAt": "2027-01-01T09:00:00.000Z",
+  "reactions": [PublicReaction],
+  "commentCount": 0,
   "revision": 1,
   "sourceUrl": "https://t.me/username/42"
 }
@@ -101,9 +145,11 @@ RateLimit-Reset: <unix 秒>
 
 - `content.kind`：`text`（正文）/ `caption`（媒体说明）/ `none`（纯媒体无文字）。
 - `content.html` 是按 Telegram entities 渲染、全部转义的安全 HTML（`<strong>`、`<em>`、`<a rel="nofollow noopener noreferrer">`、`<code>`、`<pre>`、`<blockquote>`、`<span class="tg-spoiler">` 等），可直接用 `set:html` / `v-html` 输出。
+- `reactions`：该消息当前的表情回应列表，无反应为 `[]`，顺序与 Telegram 返回一致（全量替换语义）。
+- `commentCount`：讨论组里归属该消息的评论数，无评论为 `0`（评论列表见 `/api/v1/messages/:id/comments`）。
 - `revision`：当前 revision 号；消息被编辑后递增，只返回当前 revision。
 - `sourceUrl`：Telegram 原消息链接（`https://t.me/<username>/<messageId>`），频道无 username 时为 `null`。
-- 被 `kodama message hide` 隐藏的消息不会出现在任何公开接口中。
+- 被 `kodama message hide` 隐藏的消息不会出现在任何公开接口中（其评论接口也返回 404）。
 
 ---
 
@@ -168,6 +214,53 @@ RateLimit-Reset: <unix 秒>
 ```
 
 没有更新/更旧的消息时对应字段为 `null`；隐藏的消息不会作为邻接项出现。错误：`400 invalid_message_id`、`404 message_not_found`。
+
+### `GET /api/v1/messages/:id/comments`（schema v2 新增）
+
+返回归属该消息的讨论组评论，按 `publishedAt ASC, id ASC`（旧→新，像聊天）排序，keyset 分页。
+
+| 查询参数 | 说明 |
+| --- | --- |
+| `limit` | 1–50，默认 20 |
+| `cursor` | 上一页返回的 `nextCursor`，原样回传（绑定该消息 ID） |
+
+响应：
+
+```json
+{
+  "items": [PublicComment],
+  "nextCursor": "<opaque>|null"
+}
+```
+
+- 评论来自频道的「关联讨论组」（`getChat` 的 `linked_chat_id`）。Bot 必须在讨论组里（管理员）才能收到评论；Bot 不在讨论组时该接口返回空列表 `{ "items": [], "nextCursor": null }`。
+- `html` 与消息 `content.html` 用同一套安全渲染规则；`text` 为空字符串时 `html` 为 `null`。
+- 消息被隐藏（tombstone）或不存在：`404 message_not_found`。
+
+错误码：
+
+| code | HTTP | 含义 |
+| --- | --- | --- |
+| `invalid_message_id` | 400 | `:id` 不是 UUID |
+| `invalid_limit` | 400 | `limit` 不在 1–50 |
+| `invalid_cursor` | 400 | cursor 损坏、或属于另一条消息 |
+| `message_not_found` | 404 | 消息不存在或已被隐藏 |
+
+示例：
+
+```bash
+curl "https://api.example.com/api/v1/messages/<messageId>/comments?limit=20"
+curl "https://api.example.com/api/v1/messages/<messageId>/comments?limit=20&cursor=<nextCursor>"
+```
+
+### `GET /api/v1/emoji/:emojiId`（schema v2 新增）
+
+自定义表情图片代理：服务端从 `https://t.me/i/emoji/<emojiId>.webp` 取图并返回（t.me 在国内不可达，所以由服务器代理；带内存缓存与负缓存）。
+
+- `:emojiId` 仅允许数字（1–32 位），否则 `400 invalid_emoji_id`。
+- 成功：`200`，`Content-Type: image/webp`，`Cache-Control: public, max-age=86400`，`ETag`（内容 sha256），支持 `If-None-Match` → `304` 与 `HEAD`。
+- 取不到：`404 emoji_not_found`（`Cache-Control: public, max-age=300`，负缓存 5 分钟）。
+- `PublicReaction.customEmojiUrl` 就是这个相对路径（`/api/v1/emoji/<id>`）；前端拼 API origin 后加载，失败时退化显示占位即可。
 
 ### `GET /api/v1/search/messages`
 
@@ -253,6 +346,8 @@ curl "$ORIGIN/api/v1/messages/latest?limit=20"
 curl "$ORIGIN/api/v1/messages?channel=<suiteChannelId>&limit=50"
 curl "$ORIGIN/api/v1/messages/<suiteMessageId>"
 curl "$ORIGIN/api/v1/messages/<suiteMessageId>/context"
+curl "$ORIGIN/api/v1/messages/<suiteMessageId>/comments?limit=20"
+curl "$ORIGIN/api/v1/emoji/<customEmojiId>"
 curl --get "$ORIGIN/api/v1/search/messages" --data-urlencode "q=Astro"
 curl --get "$ORIGIN/api/v1/search/messages" --data-urlencode "q=Astro" --data-urlencode "sort=newest"
 curl "$ORIGIN/api/v1/rss.xml"

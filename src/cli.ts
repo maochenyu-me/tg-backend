@@ -16,8 +16,9 @@ import { MediaWorker } from './media/worker.js';
 import { type DoctorCheck, runDoctor } from './ops/doctor.js';
 import { startServer } from './server.js';
 import { GrammyTelegramApi, type TelegramApi } from './telegram/api.js';
-import { addChannel, listChannels, setChannelEnabled } from './telegram/channels.js';
+import { addChannel, listChannels, refreshChannel, setChannelEnabled } from './telegram/channels.js';
 import { TelegramPoller } from './telegram/poller.js';
+import { backfillReactions } from './telegram/reactions-backfill.js';
 import { UpdateWorker } from './telegram/worker.js';
 import { safeErrorMessage } from './util.js';
 import { VERSION } from './version.js';
@@ -33,9 +34,10 @@ Commands:
   serve       Start the HTTP API and the Telegram collector in one process
   worker      Run only the Telegram collector and media downloader (no HTTP)
   migrate     Apply pending SQLite schema migrations
-  channel     Add, list, enable or disable Telegram channels
+  channel     Add, list, enable, disable or refresh Telegram channels
   message     Hide or unhide archived messages
   media       Inspect media cache state or queue failed downloads for retry
+  reactions   Backfill message reactions from public t.me pages
   updates     Inspect, retry or skip queued Telegram updates
   doctor      Run read-only deployment diagnostics
   help        Show this help
@@ -50,10 +52,14 @@ Channel commands:
   kodama channel list [--json]
   kodama channel enable --telegram-id -1001234567890
   kodama channel disable --telegram-id -1001234567890
+  kodama channel refresh [<chatId>] [--json]
 
 Message commands:
   kodama message hide <message-id> [--reason "why"]
   kodama message unhide <message-id>
+
+Reactions commands:
+  kodama reactions backfill [--channel <chatId>] [--json]
 
 Media commands:
   kodama media status [--json]
@@ -249,6 +255,7 @@ async function commandWorker(): Promise<number> {
 async function commandChannel(
   cli: ParsedCli,
   subcommand: string | undefined,
+  rest: string[],
 ): Promise<number> {
   const db = openCliDatabase();
   try {
@@ -263,6 +270,7 @@ async function commandChannel(
           console.log(`Added channel ${item.title || '(untitled)'} (${item.telegramChatId})`);
           console.log(`  id:       ${item.id}`);
           console.log(`  username: ${item.username ?? '-'}`);
+          console.log(`  linked:   ${item.linkedChatId ?? '-'}`);
           console.log(`  enabled:  ${item.enabled}`);
         }
         return 0;
@@ -305,8 +313,46 @@ async function commandChannel(
         console.log(`Channel ${telegramId.toString()} ${enabled ? 'enabled' : 'disabled'}.`);
         return 0;
       }
+      case 'refresh': {
+        const api = new GrammyTelegramApi(resolveTelegramConfig().botToken);
+        const explicit = rest[0] ?? cli.flags.get('telegram-id');
+        if (explicit !== undefined) {
+          const telegramId = parseTelegramChannelId(explicit);
+          const result = await refreshChannel(db, api, telegramId);
+          if (!result) {
+            console.error(`Error: channel ${telegramId.toString()} was not found`);
+            return 1;
+          }
+          if (cli.bools.has('json')) {
+            printJson(result);
+          } else {
+            console.log(formatRefresh(result));
+          }
+          return 0;
+        }
+        const items = listChannels(db);
+        if (items.length === 0) {
+          console.log('No channels configured.');
+          return 0;
+        }
+        const results = [];
+        for (const item of items) {
+          const refreshed = await refreshChannel(db, api, BigInt(item.telegramChatId));
+          if (refreshed) {
+            results.push(refreshed);
+          }
+        }
+        if (cli.bools.has('json')) {
+          printJson({ items: results });
+        } else {
+          for (const result of results) {
+            console.log(formatRefresh(result));
+          }
+        }
+        return 0;
+      }
       default:
-        console.error('Usage: kodama channel <add|list|enable|disable> [options]');
+        console.error('Usage: kodama channel <add|list|enable|disable|refresh> [options]');
         return 1;
     }
   } finally {
@@ -566,6 +612,69 @@ function commandUpdates(cli: ParsedCli, subcommand: string | undefined, rest: st
   }
 }
 
+function formatRefresh(result: {
+  changed: boolean;
+  linkedChatId: string | null;
+  telegramChatId: string;
+  title: string;
+  username: string | null;
+}): string {
+  return `Refreshed channel ${result.title || '(untitled)'} (${result.telegramChatId}): title=${result.title || '-'}, username=${result.username ?? '-'}, linkedChatId=${result.linkedChatId ?? '-'}${result.changed ? '' : ' (unchanged)'}`;
+}
+
+async function commandReactions(cli: ParsedCli, subcommand: string | undefined): Promise<number> {
+  if (subcommand !== 'backfill') {
+    console.error('Usage: kodama reactions backfill [--channel <chatId>] [--json]');
+    return 1;
+  }
+  const db = openCliDatabase();
+  try {
+    const channelFilter = cli.flags.get('channel')?.trim();
+    const json = cli.bools.has('json');
+    const summary = await backfillReactions(db, {
+      ...(channelFilter ? { channelFilter } : {}),
+      ...(json ? {} : { log: (message: string) => console.log(`[kodama] ${message}`) }),
+    });
+    if (channelFilter && summary.channels.length === 0 && summary.skipped.length === 0) {
+      console.error(`Error: channel ${channelFilter} was not found`);
+      return 1;
+    }
+    if (json) {
+      printJson(summary);
+      return 0;
+    }
+    if (summary.channels.length === 0 && summary.skipped.length === 0) {
+      console.log('No channels configured.');
+      return 0;
+    }
+    for (const skipped of summary.skipped) {
+      console.log(`Skipped ${skipped.telegramChatId}: ${skipped.reason}`);
+    }
+    console.log(
+      formatTable(
+        ['CHANNEL', 'USERNAME', 'UPDATED', 'WITH REACTIONS', 'UNAVAILABLE', 'PAGES', 'REQUESTS'],
+        summary.channels.map((channel) => [
+          channel.title || channel.telegramChatId,
+          channel.username ?? '-',
+          String(channel.messagesUpdated),
+          String(channel.messagesWithReactions),
+          String(channel.messagesUnavailable),
+          String(channel.pagesFetched),
+          String(channel.requests),
+        ]),
+      ),
+    );
+    for (const channel of summary.channels) {
+      if (channel.error) {
+        console.error(`Error: ${channel.title}: ${channel.error}`);
+      }
+    }
+    return summary.channels.some((channel) => channel.error) ? 1 : 0;
+  } finally {
+    db.close();
+  }
+}
+
 async function commandDoctor(): Promise<number> {
   const checks: DoctorCheck[] = [];
 
@@ -667,11 +776,13 @@ async function main(argv: string[]): Promise<number> {
     case 'worker':
       return commandWorker();
     case 'channel':
-      return commandChannel(cli, subcommand);
+      return commandChannel(cli, subcommand, rest);
     case 'message':
       return commandMessage(cli, subcommand, rest);
     case 'media':
       return commandMedia(cli, subcommand, rest);
+    case 'reactions':
+      return commandReactions(cli, subcommand);
     case 'updates':
       return commandUpdates(cli, subcommand, rest);
     case 'doctor':

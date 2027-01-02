@@ -3,14 +3,18 @@ import { type Context, Hono } from 'hono';
 import { z } from 'zod';
 import type { PublicApiConfig } from './config.js';
 import {
+  decodeCommentCursor,
   decodeLatestMessageCursor,
   decodeMessageCursor,
+  encodeCommentCursor,
   encodeLatestMessageCursor,
   encodeMessageCursor,
+  type CommentCursor,
   type LatestMessageCursor,
   type MessageCursor,
 } from './http/cursor.js';
 import { FixedWindowRateLimiter, matchCorsOrigin } from './http/public-policy.js';
+import { EMOJI_ID_PATTERN, type EmojiReader } from './media/emoji.js';
 import { resolveMediaByteRange } from './media/http-range.js';
 import type { PublicMediaReader } from './media/reader.js';
 import { buildRssDocument } from './messages/rss.js';
@@ -40,6 +44,7 @@ export interface ApiErrorResponse {
 export interface AppDependencies {
   canonicalOrigin: string;
   discovery: MessageDiscoveryReader;
+  emoji?: EmojiReader | null;
   media: PublicMediaReader | null;
   messages: MessageReader;
   publicApi: PublicApiConfig;
@@ -536,6 +541,76 @@ export function createApp(dependencies: AppDependencies): Hono {
     }
     return context.json(result);
   });
+
+  app.get('/api/v1/messages/:id/comments', async (context) => {
+    const parsedMessageId = uuidSchema.safeParse(context.req.param('id'));
+    if (!parsedMessageId.success) {
+      return context.json(
+        apiError('invalid_message_id', 'id must be a suite message UUID'),
+        400,
+      );
+    }
+    const parsedLimit = z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(50)
+      .default(20)
+      .safeParse(context.req.query('limit'));
+    if (!parsedLimit.success) {
+      return context.json(apiError('invalid_limit', 'limit must be between 1 and 50'), 400);
+    }
+    let cursor: CommentCursor | undefined;
+    const encodedCursor = context.req.query('cursor');
+    if (encodedCursor !== undefined) {
+      try {
+        cursor = decodeCommentCursor(encodedCursor, parsedMessageId.data);
+      } catch {
+        return context.json(apiError('invalid_cursor', 'cursor is invalid'), 400);
+      }
+    }
+    const page = await resolved.messages.listComments(parsedMessageId.data, {
+      ...(cursor ? { cursor } : {}),
+      limit: parsedLimit.data,
+    });
+    if (!page) {
+      return context.json(apiError('message_not_found', 'Message was not found'), 404);
+    }
+    return context.json({
+      items: page.items,
+      nextCursor: page.nextCursor ? encodeCommentCursor(page.nextCursor) : null,
+    });
+  });
+
+  if (resolved.emoji) {
+    const emoji = resolved.emoji;
+    app.on(['GET', 'HEAD'], '/api/v1/emoji/:emojiId', async (context) => {
+      const emojiId = context.req.param('emojiId');
+      if (!EMOJI_ID_PATTERN.test(emojiId)) {
+        return context.json(
+          apiError('invalid_emoji_id', 'emojiId must be a numeric Telegram custom emoji id'),
+          400,
+        );
+      }
+      const asset = await emoji.get(emojiId);
+      if (!asset) {
+        context.header('Cache-Control', 'public, max-age=300');
+        return context.json(apiError('emoji_not_found', 'Emoji was not found'), 404);
+      }
+      context.header('Content-Type', asset.contentType);
+      context.header('ETag', asset.etag);
+      context.header('Cache-Control', 'public, max-age=86400');
+      context.header('X-Content-Type-Options', 'nosniff');
+      if (matchesIfNoneMatch(context.req.header('If-None-Match'), asset.etag)) {
+        return context.body(null, 304);
+      }
+      context.header('Content-Length', String(asset.body.byteLength));
+      if (context.req.method === 'HEAD') {
+        return context.body(null, 200);
+      }
+      return context.body(asset.body, 200);
+    });
+  }
 
   app.get('/api/v1/messages/:id', async (context) => {
     const parsedMessageId = uuidSchema.safeParse(context.req.param('id'));

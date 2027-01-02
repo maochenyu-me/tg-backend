@@ -1,5 +1,6 @@
 import type { Db } from '../db/database.js';
 import type { NormalizedMediaKind, NormalizedMessageEntity } from '../telegram/types.js';
+import { renderTelegramMessage } from './renderer.js';
 import type { MessageFeed } from './rss.js';
 import {
   escapeLikePattern,
@@ -11,6 +12,8 @@ import {
   unicodeLength,
 } from './search.js';
 import type {
+  CommentListOptions,
+  CommentPage,
   LatestMessageListOptions,
   LatestMessagePage,
   MessageContext,
@@ -20,8 +23,11 @@ import type {
   MessagePage,
   MessageReader,
   PublicChannel,
+  PublicComment,
   PublicMedia,
   PublicMessage,
+  PublicReaction,
+  PublicReactionType,
 } from './types.js';
 
 const FEED_LIMIT = 50;
@@ -72,6 +78,32 @@ interface ContextRow {
   id: string;
   publishedAt: string;
   text: string | null;
+}
+
+interface ReactionRow {
+  custom_emoji_id: string | null;
+  emoji: string | null;
+  message_id: string;
+  total_count: number;
+  type: string;
+}
+
+interface CommentCountRow {
+  count: number;
+  message_id: string;
+}
+
+interface CommentRow {
+  author_name: string;
+  author_user_id: string | null;
+  author_username: string | null;
+  edited_at: string | null;
+  entities_json: string;
+  id: string;
+  parent_author_name: string | null;
+  parent_id: string | null;
+  published_at: string;
+  text: string;
 }
 
 export interface MessageRepositoryOptions {
@@ -324,7 +356,7 @@ export class SqliteMessageRepository implements MessageReader, MessageDiscoveryR
                ORDER BY m.published_at DESC, m.id DESC LIMIT ?`,
             )
             .all(channelId, FEED_LIMIT) as MessageRow[]);
-    const items = rows.map((row) => this.publicMessage(row, []));
+    const items = this.buildPublicMessages(rows, false);
 
     let latestMessageUpdate: string | null = null;
     for (const row of rows) {
@@ -497,6 +529,56 @@ export class SqliteMessageRepository implements MessageReader, MessageDiscoveryR
     };
   }
 
+  async listComments(messageId: string, options: CommentListOptions): Promise<CommentPage | null> {
+    const message = this.db
+      .prepare('SELECT 1 AS ok FROM messages WHERE id = ? AND tombstoned_at IS NULL')
+      .get(messageId);
+    if (!message) {
+      return null;
+    }
+
+    const conditions = ['c.message_id = ?'];
+    const params: Array<string | number> = [messageId];
+    if (options.cursor) {
+      conditions.push('(c.published_at > ? OR (c.published_at = ? AND c.id > ?))');
+      params.push(
+        options.cursor.publishedAt,
+        options.cursor.publishedAt,
+        options.cursor.commentId,
+      );
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT c.id AS id,
+                c.author_name AS author_name,
+                c.author_username AS author_username,
+                c.author_user_id AS author_user_id,
+                c.text AS text,
+                c.entities_json AS entities_json,
+                c.published_at AS published_at,
+                c.edited_at AS edited_at,
+                p.id AS parent_id,
+                p.author_name AS parent_author_name
+         FROM comments c
+         LEFT JOIN comments p ON p.id = c.reply_to_comment_id
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY c.published_at ASC, c.id ASC
+         LIMIT ?`,
+      )
+      .all(...params, options.limit + 1) as CommentRow[];
+
+    const hasMore = rows.length > options.limit;
+    const pageRows = rows.slice(0, options.limit);
+    const last = pageRows.at(-1);
+    return {
+      items: pageRows.map((row) => this.publicComment(row)),
+      nextCursor:
+        hasMore && last
+          ? { commentId: last.id, messageId, publishedAt: last.published_at }
+          : null,
+    };
+  }
+
   private contextReference(row: ContextRow): MessageContextReference {
     return {
       channelId: row.channelId,
@@ -506,7 +588,12 @@ export class SqliteMessageRepository implements MessageReader, MessageDiscoveryR
     };
   }
 
-  private publicMessage(row: MessageRow, media: PublicMedia[]): PublicMessage {
+  private publicMessage(
+    row: MessageRow,
+    media: PublicMedia[],
+    reactions: PublicReaction[],
+    commentCount: number,
+  ): PublicMessage {
     return {
       authorSignature: row.authorSignature,
       channel: {
@@ -514,6 +601,7 @@ export class SqliteMessageRepository implements MessageReader, MessageDiscoveryR
         title: row.channelTitle,
         username: row.channelUsername,
       },
+      commentCount,
       content: {
         entities: parseEntities(row.entitiesJson),
         html: row.html,
@@ -524,8 +612,41 @@ export class SqliteMessageRepository implements MessageReader, MessageDiscoveryR
       media,
       mediaGroupId: row.mediaGroupId,
       publishedAt: row.publishedAt,
+      reactions,
       revision: row.revisionNumber,
       sourceUrl: sourceUrl(row.channelUsername, row.telegramMessageId),
+    };
+  }
+
+  private publicReaction(row: ReactionRow): PublicReaction {
+    const type = row.type as PublicReactionType;
+    const customEmojiId = type === 'custom_emoji' ? row.custom_emoji_id : null;
+    return {
+      count: row.total_count,
+      customEmojiId,
+      customEmojiUrl: customEmojiId ? `/api/v1/emoji/${customEmojiId}` : null,
+      emoji: type === 'emoji' ? row.emoji : null,
+      type,
+    };
+  }
+
+  private publicComment(row: CommentRow): PublicComment {
+    const entities = parseEntities(row.entities_json);
+    return {
+      author: {
+        name: row.author_name,
+        userId: row.author_user_id,
+        username: row.author_username,
+      },
+      editedAt: row.edited_at,
+      html: row.text.length > 0 ? renderTelegramMessage(row.text, entities) : null,
+      id: row.id,
+      publishedAt: row.published_at,
+      replyTo:
+        row.parent_id !== null
+          ? { authorName: row.parent_author_name ?? '', id: row.parent_id }
+          : null,
+      text: row.text,
     };
   }
 
@@ -554,26 +675,70 @@ export class SqliteMessageRepository implements MessageReader, MessageDiscoveryR
   }
 
   private attachMedia(rows: MessageRow[]): PublicMessage[] {
+    return this.buildPublicMessages(rows, true);
+  }
+
+  /**
+   * Builds public messages with media (optional), reactions and comment counts
+   * loaded in batch for the whole page.
+   */
+  private buildPublicMessages(rows: MessageRow[], includeMedia: boolean): PublicMessage[] {
     if (rows.length === 0) {
       return [];
     }
-    const revisionIds = [...new Set(rows.map((row) => row.revisionId))];
-    const placeholders = revisionIds.map(() => '?').join(', ');
-    const mediaRows = this.db
-      .prepare(
-        `SELECT * FROM message_media WHERE revision_id IN (${placeholders})
-         ORDER BY position ASC, id ASC`,
-      )
-      .all(...revisionIds) as MediaRow[];
 
     const mediaByRevision = new Map<string, PublicMedia[]>();
-    for (const mediaRow of mediaRows) {
-      const list = mediaByRevision.get(mediaRow.revision_id) ?? [];
-      list.push(this.publicMedia(mediaRow));
-      mediaByRevision.set(mediaRow.revision_id, list);
+    if (includeMedia) {
+      const revisionIds = [...new Set(rows.map((row) => row.revisionId))];
+      const placeholders = revisionIds.map(() => '?').join(', ');
+      const mediaRows = this.db
+        .prepare(
+          `SELECT * FROM message_media WHERE revision_id IN (${placeholders})
+           ORDER BY position ASC, id ASC`,
+        )
+        .all(...revisionIds) as MediaRow[];
+      for (const mediaRow of mediaRows) {
+        const list = mediaByRevision.get(mediaRow.revision_id) ?? [];
+        list.push(this.publicMedia(mediaRow));
+        mediaByRevision.set(mediaRow.revision_id, list);
+      }
     }
 
-    return rows.map((row) => this.publicMessage(row, mediaByRevision.get(row.revisionId) ?? []));
+    const messageIds = [...new Set(rows.map((row) => row.messageId))];
+    const idPlaceholders = messageIds.map(() => '?').join(', ');
+    const reactionRows = this.db
+      .prepare(
+        `SELECT message_id, position, type, emoji, custom_emoji_id, total_count
+         FROM message_reactions
+         WHERE message_id IN (${idPlaceholders})
+         ORDER BY message_id ASC, position ASC`,
+      )
+      .all(...messageIds) as ReactionRow[];
+    const reactionsByMessage = new Map<string, PublicReaction[]>();
+    for (const reactionRow of reactionRows) {
+      const list = reactionsByMessage.get(reactionRow.message_id) ?? [];
+      list.push(this.publicReaction(reactionRow));
+      reactionsByMessage.set(reactionRow.message_id, list);
+    }
+
+    const countRows = this.db
+      .prepare(
+        `SELECT message_id, COUNT(*) AS count
+         FROM comments
+         WHERE message_id IN (${idPlaceholders})
+         GROUP BY message_id`,
+      )
+      .all(...messageIds) as CommentCountRow[];
+    const countsByMessage = new Map(countRows.map((row) => [row.message_id, row.count] as const));
+
+    return rows.map((row) =>
+      this.publicMessage(
+        row,
+        mediaByRevision.get(row.revisionId) ?? [],
+        reactionsByMessage.get(row.messageId) ?? [],
+        countsByMessage.get(row.messageId) ?? 0,
+      ),
+    );
   }
 }
 

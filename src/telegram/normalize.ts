@@ -10,7 +10,7 @@ import type {
 } from 'grammy/types';
 import type { NormalizedChannelPost, NormalizedMedia, NormalizedMessageEntity } from './types.js';
 
-function normalizeEntity(entity: MessageEntity): NormalizedMessageEntity {
+export function normalizeMessageEntity(entity: MessageEntity): NormalizedMessageEntity {
   return {
     type: entity.type,
     offset: entity.offset,
@@ -202,7 +202,7 @@ export function normalizeChannelUpdate(
       authorSignature: message.author_signature ?? null,
       contentKind,
       editedAt: message.edit_date === undefined ? null : new Date(message.edit_date * 1_000),
-      entities: (entities ?? []).map(normalizeEntity),
+      entities: (entities ?? []).map(normalizeMessageEntity),
       mediaGroupId: message.media_group_id ?? null,
       publishedAt: new Date(message.date * 1_000),
       telegramMessageId: BigInt(message.message_id),

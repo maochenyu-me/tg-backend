@@ -8,7 +8,7 @@ import {
   resolveTelegramConfig,
 } from '../src/config.js';
 import { openDatabase } from '../src/db/database.js';
-import { migrate, SCHEMA_VERSION } from '../src/db/migrations.js';
+import { MIGRATIONS, migrate, SCHEMA_VERSION } from '../src/db/migrations.js';
 
 describe('configuration', () => {
   it('resolves media storage states', () => {
@@ -138,8 +138,53 @@ describe('SQLite migrations', () => {
       'messages',
       'meta',
       'telegram_updates',
+      'comments',
+      'message_reactions',
     ]) {
       expect(names).toContain(expected);
     }
+    expect(SCHEMA_VERSION).toBe(2);
+  });
+
+  it('upgrades an existing v1 database in place and adds the v2 tables and column', () => {
+    const db = openDatabase(':memory:');
+    // Simulate a database created by the previous release (schema v1).
+    db.exec(MIGRATIONS[0] as string);
+    db.pragma('user_version = 1');
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO channels (id, telegram_chat_id, title, username, enabled, created_at, updated_at)
+       VALUES ('ch1', '-1001234567890', 'Old Channel', 'old_channel', 1, ?, ?)`,
+    ).run(now, now);
+    db.prepare(
+      `INSERT INTO messages (id, channel_id, telegram_message_id, published_at, current_revision_number, created_at, updated_at)
+       VALUES ('m1', 'ch1', '42', ?, 1, ?, ?)`,
+    ).run(now, now, now);
+
+    expect(migrate(db)).toEqual({ from: 1, to: 2 });
+    expect(migrate(db)).toEqual({ from: 2, to: 2 });
+
+    const channel = db
+      .prepare('SELECT id, linked_chat_id AS linkedChatId FROM channels WHERE id = ?')
+      .get('ch1') as { id: string; linkedChatId: string | null };
+    expect(channel).toEqual({ id: 'ch1', linkedChatId: null });
+
+    // Existing data survived and new tables accept rows.
+    expect(
+      (db.prepare('SELECT COUNT(*) AS count FROM messages').get() as { count: number }).count,
+    ).toBe(1);
+    db.prepare(
+      `INSERT INTO message_reactions (message_id, position, type, emoji, total_count, updated_at)
+       VALUES ('m1', 0, 'emoji', '💩', 1, ?)`,
+    ).run(now);
+    db.prepare(
+      `INSERT INTO comments (id, channel_id, message_id, telegram_chat_id, telegram_message_id,
+                             author_name, text, published_at, created_at, updated_at)
+       VALUES ('c1', 'ch1', 'm1', '-100999', '501', 'Kemiao', 'hi', ?, ?, ?)`,
+    ).run(now, now, now);
+    const comment = db.prepare('SELECT author_name AS authorName FROM comments').get() as {
+      authorName: string;
+    };
+    expect(comment.authorName).toBe('Kemiao');
   });
 });
